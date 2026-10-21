@@ -1,0 +1,503 @@
+---
+title: "PS3"
+author: "Zixun Zhang"
+format: typst
+editor: visual
+---
+
+**Github repository link:** <https://github.com/zixunzhang99/stats506>
+
+## Problem 1
+
+### a.
+
+```{r}
+library(haven)
+library(dplyr)
+
+aux <- read_xpt("AUX_I.xpt")
+demo <- read_xpt("DEMO_I.xpt")
+
+aux_demo <- inner_join(aux, demo, by = "SEQN")
+
+dim(aux_demo)
+```
+
+### b.
+
+```{r}
+vars <- c("RIAGENDR", "DMDCITZN", "DMDHHSZA", "INDHHIN2")
+
+lapply(aux_demo[vars], table, useNA = "ifany")
+```
+
+```{r}
+clean_data <- aux_demo
+
+clean_data$RIAGENDR <- factor(
+  clean_data$RIAGENDR,
+  levels = c(1, 2),
+  labels = c("Male", "Female")
+)
+
+clean_data$DMDCITZN <- factor(
+  clean_data$DMDCITZN,
+  levels = c(1, 2),
+  labels = c("U.S. citizen", "Not a U.S. citizen")
+)
+```
+
+For the annual household income variable `INDHHIN2`, Code `77` and `99` represent refused and don't know responses, so they should be converted to `NA`. Also codes `12` (\$20,000 or more) and `13` (less than \$20,000) overlap with the other income categories, making it impossible to assign them a unique position among the more detailed income brackets.
+
+My proposed solution is to use the midpoint of each detailed income bracket as an approximate annual household income, while treating codes `12`, `13`, `77`, and `99` as `NA`. For code `15` (\$100,000 or more), we need to choose an approximate value because the category has no upper bound. We can use \$110,000, but this is an assumption rather than an actual midpoint.
+
+```{r}
+income_values <- c(
+  "1" = 2500,
+  "2" = 7500,
+  "3" = 12500,
+  "4" = 17500,
+  "5" = 22500,
+  "6" = 30000,
+  "7" = 40000,
+  "8" = 50000,
+  "9" = 60000,
+  "10" = 70000,
+  "14" = 87500,
+  "15" = 110000
+)
+
+# Create a cleaned continuous income variable
+clean_data$Income <- unname(
+  income_values[as.character(clean_data$INDHHIN2)]
+)
+
+# Express income in units of $10,000
+clean_data$Income <- clean_data$Income / 10000
+```
+
+### c.
+
+```{r}
+clean_data <- clean_data |> select(
+  Left = AUXTWIDL,
+  Right = AUXTWIDR,
+  Gender = RIAGENDR, 
+  Citizenship = DMDCITZN, 
+  YoungChild = DMDHHSZA,
+  Income)
+```
+
+```{r}
+model_1R <- glm(Right ~ Gender,
+                family = poisson,
+                data = clean_data)
+
+model_2R <- glm(Right ~ Gender + Citizenship + YoungChild + Income,
+                family = poisson,
+                data = clean_data)
+
+model_1L <- glm(Left ~ Gender,
+                family = poisson,
+                data = clean_data)
+
+model_2L <- glm(Left ~ Gender + Citizenship + YoungChild + Income,
+                family = poisson,
+                data = clean_data)
+```
+
+```{r}
+models <- list(
+  "1R" = model_1R,
+  "2R" = model_2R,
+  "1L" = model_1L,
+  "2L" = model_2L
+)
+
+irr_table <- sapply(models, function(model) {
+  exp(coef(model))
+})
+
+knitr::kable(
+  irr_table,
+  caption = "Estimated Incidence Rate Ratios"
+)
+```
+
+```{r}
+model_stats <- data.frame(
+  Model = names(models),
+  Sample_Size = sapply(models, nobs),
+  Pseudo_R2 = sapply(models, function(model) {
+    1 - model$deviance / model$null.deviance
+  }),
+  AIC = sapply(models, AIC)
+)
+
+knitr::kable(
+  model_stats,
+  caption = "Poisson Regression Model Statistics"
+)
+```
+
+### d.
+
+```{r}
+summary(model_2L)
+```
+
+```{r}
+gender_test <- summary(model_2L)$coefficients["GenderFemale", ]
+
+gender_test
+
+exp(coef(model_2L)["GenderFemale"])
+```
+
+Using model 2L, we test the null hypothesis that the incidence rate ratio comparing females to males equals 1, against the alternative that it differs from 1.
+
+The estimated incidence rate ratio is (e\^{0.018682}=1.0189), indicating that females have approximately 1.89% higher predicted mean left-ear tympanometric width than males, holding citizenship status, number of young children, and household income constant.
+
+The Wald test gives a z-statistic of 5.190 and a p-value of (2.10\\times10\^{-7}). Since the p-value is less than 0.05, we reject the null hypothesis and conclude that there is a statistically significant association between gender and left-ear tympanometric width.
+
+Furthermore, because the Poisson regression uses a log link, testing whether the predicted means differ between males and females (at the same values of the other covariates) is equivalent to testing whether the gender coefficient equals zero. Therefore, the same Wald test provides evidence of a statistically significant difference in predicted mean left-ear tympanometric width between males and females.
+
+## Problem 2
+
+### a.
+
+```{r}
+library(DBI)
+library(RSQLite)
+
+sakila <- dbConnect(
+  SQLite(),
+  dbname = "sakila_master.db"
+)
+
+dbListTables(sakila)
+```
+
+```{r}
+customers <- dbGetQuery(sakila, "
+  SELECT store_id, active
+  FROM customer
+")
+
+result_R <- customers |>
+  group_by(store_id) |>
+  summarise(
+    Total_Customers = n(),
+    Active_Percentage = round(mean(active == 1) * 100, 2)
+  )
+
+result_R
+```
+
+```{r}
+result_SQL <- dbGetQuery(sakila, "
+  SELECT
+    store_id,
+    COUNT(*) AS Total_Customers,
+    ROUND(AVG(active = 1) * 100, 2) AS Active_Percentage
+  FROM customer
+  GROUP BY store_id
+")
+
+result_SQL
+```
+
+```{r}
+library(microbenchmark)
+
+benchmark_a <- microbenchmark(
+  R_Approach = {
+    customers <- dbGetQuery(sakila, "
+      SELECT store_id, active
+      FROM customer
+    ")
+    
+    customers |>
+      group_by(store_id) |>
+      summarise(
+        Total_Customers = n(),
+        Active_Percentage = round(mean(active == 1) * 100, 2)
+      )
+  },
+  
+  SQL_Approach = {
+    dbGetQuery(sakila, "
+      SELECT
+        store_id,
+        COUNT(*) AS Total_Customers,
+        ROUND(AVG(active = 1) * 100, 2) AS Active_Percentage
+      FROM customer
+      GROUP BY store_id
+    ")
+  },
+  
+  times = 100
+)
+
+summary(benchmark_a)
+```
+
+### b.
+
+```{r}
+staff <- dbGetQuery(sakila, "SELECT * FROM staff")
+address <- dbGetQuery(sakila, "SELECT * FROM address")
+city <- dbGetQuery(sakila, "SELECT * FROM city")
+country <- dbGetQuery(sakila, "SELECT * FROM country")
+
+result_R <- staff |>
+  inner_join(address, by = "address_id") |>
+  inner_join(city, by = "city_id") |>
+  inner_join(country, by = "country_id") |>
+  select(first_name, last_name, country)
+
+result_R
+```
+
+```{r}
+result_SQL <- dbGetQuery(sakila, "
+  SELECT
+    s.first_name,
+    s.last_name,
+    co.country
+  FROM staff AS s
+  INNER JOIN address AS a
+    ON s.address_id = a.address_id
+  INNER JOIN city AS ci
+    ON a.city_id = ci.city_id
+  INNER JOIN country AS co
+    ON ci.country_id = co.country_id
+")
+
+result_SQL
+```
+
+```{r}
+benchmark_b <- microbenchmark(
+  R_Approach = {
+    staff <- dbGetQuery(sakila, "SELECT * FROM staff")
+    address <- dbGetQuery(sakila, "SELECT * FROM address")
+    city <- dbGetQuery(sakila, "SELECT * FROM city")
+    country <- dbGetQuery(sakila, "SELECT * FROM country")
+    
+    staff |>
+      inner_join(address, by = "address_id") |>
+      inner_join(city, by = "city_id") |>
+      inner_join(country, by = "country_id") |>
+      select(first_name, last_name, country)
+  },
+  
+  SQL_Approach = {
+    dbGetQuery(sakila, "
+      SELECT
+        s.first_name,
+        s.last_name,
+        co.country
+      FROM staff AS s
+      INNER JOIN address AS a
+        ON s.address_id = a.address_id
+      INNER JOIN city AS ci
+        ON a.city_id = ci.city_id
+      INNER JOIN country AS co
+        ON ci.country_id = co.country_id
+    ")
+  },
+  
+  times = 100
+)
+
+summary(benchmark_b)
+```
+
+### c.
+
+```{r}
+payment <- dbGetQuery(sakila, "SELECT * FROM payment")
+rental <- dbGetQuery(sakila, "SELECT * FROM rental")
+inventory <- dbGetQuery(sakila, "SELECT * FROM inventory")
+film <- dbGetQuery(sakila, "SELECT * FROM film")
+
+result_R <- payment |>
+  inner_join(rental, by = "rental_id") |>
+  inner_join(inventory, by = "inventory_id") |>
+  inner_join(film, by = "film_id") |>
+  filter(amount == max(amount)) |>
+  distinct(title)
+
+result_R
+```
+
+```{r}
+result_SQL <- dbGetQuery(sakila, "
+  SELECT DISTINCT f.title
+  FROM payment AS p
+  INNER JOIN rental AS r
+    ON p.rental_id = r.rental_id
+  INNER JOIN inventory AS i
+    ON r.inventory_id = i.inventory_id
+  INNER JOIN film AS f
+    ON i.film_id = f.film_id
+  WHERE p.amount = (
+    SELECT MAX(amount)
+    FROM payment
+  )
+")
+
+result_SQL
+```
+
+```{r}
+benchmark_c <- microbenchmark(
+  R_Approach = {
+    payment <- dbGetQuery(sakila, "SELECT * FROM payment")
+    rental <- dbGetQuery(sakila, "SELECT * FROM rental")
+    inventory <- dbGetQuery(sakila, "SELECT * FROM inventory")
+    film <- dbGetQuery(sakila, "SELECT * FROM film")
+    
+    payment |>
+      inner_join(rental, by = "rental_id") |>
+      inner_join(inventory, by = "inventory_id") |>
+      inner_join(film, by = "film_id") |>
+      filter(amount == max(amount)) |>
+      distinct(title)
+  },
+  
+  SQL_Approach = {
+    dbGetQuery(sakila, "
+      SELECT DISTINCT f.title
+      FROM payment AS p
+      INNER JOIN rental AS r
+        ON p.rental_id = r.rental_id
+      INNER JOIN inventory AS i
+        ON r.inventory_id = i.inventory_id
+      INNER JOIN film AS f
+        ON i.film_id = f.film_id
+      WHERE p.amount = (
+        SELECT MAX(amount)
+        FROM payment
+      )
+    ")
+  },
+  
+  times = 100
+)
+
+summary(benchmark_c)
+```
+
+## 
+
+## Problem 3
+
+```{r}
+australia <- read.csv("au-500.csv")
+```
+
+### a.
+
+```{r}
+is_com <- grepl("\\.com$", australia$web)
+
+mean(is_com) * 100
+```
+
+0% of the websites are .com’s.
+
+### b.
+
+```{r}
+domains <- sub(".*@", "", australia$email)
+
+domain_counts <- sort(table(domains), decreasing = TRUE)
+
+head(domain_counts, 1)
+```
+
+The most common domain name is "hotmail.com".
+
+### c.
+
+```{r}
+has_special <- grepl("[^a-zA-Z,[:space:]]", australia$company_name)
+
+mean(has_special) * 100
+```
+
+```{r}
+has_special2 <- grepl("[^a-zA-Z,&[:space:]]", australia$company_name)
+
+mean(has_special2) * 100
+```
+
+The proportion of company names contain a non-alphabetic character, excluding commas and white space is 9%. If we also exclude "&", then it becomes 0.8%.
+
+### d.
+
+```{r}
+digits <- gsub("-", "", australia$phone1)
+
+australia$phone1 <- sub(
+  "^([0-9]{4})([0-9]{3})([0-9]{3})$",
+  "\\1-\\2-\\3",
+  digits
+)
+
+head(australia[c("phone1", "phone2")], 10)
+```
+
+### e.
+
+```{r}
+apt <- sub(".*?([0-9]+)$", "\\1", australia$address)
+
+has_apt <- grepl("[0-9]+$", australia$address)
+
+apt <- as.numeric(apt[has_apt])
+
+head(apt)
+```
+
+```{r}
+library(ggplot2)
+
+apt_data <- data.frame(log_apt = log(apt[apt > 0]))
+
+ggplot(apt_data, aes(x = log_apt)) +
+  geom_histogram(bins = 30) +
+  labs(
+    title = "Histogram of Log Apartment Numbers",
+    x = "Log(Apartment Number)",
+    y = "Frequency"
+  ) 
+```
+
+### f.
+
+```{r}
+first_digit <- as.integer(substr(as.character(apt), 1, 1))
+
+observed <- prop.table(table(factor(first_digit, levels = 1:9)))
+
+digits <- 1:9
+expected <- log10(1 + 1 / digits)
+
+knitr::kable(
+  data.frame(
+    Digit = digits,
+    Observed = as.numeric(observed),
+    Benford = expected
+  ),
+  caption = "Observed vs. Benford's Law Leading-Digit Proportions"
+)
+```
+
+The distribution of the leading digits of apartment numbers does not appear to follow Benford's law. In particular, only 9.2% of apartment numbers begin with 1, compared with the expected 30.1%. Meanwhile, larger leading digits, such as 6 and 9, occur more frequently than Benford's law predicts. Therefore, the apartment numbers would likely raise concerns if evaluated using Benford's law as a test of authenticity. However, this alone does not establish that the data are fabricated, since apartment numbers are assigned identifiers and are not necessarily expected to follow Benford's law.
+
+## Citation:
+
+read_xpt(): <https://haven.tidyverse.org/reference/read_xpt.html>
