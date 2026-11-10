@@ -1,0 +1,246 @@
+---
+title: "PS4"
+author: "Zixun Zhang"
+format: typst
+editor: visual
+---
+
+**Github repository link:** <https://github.com/zixunzhang99/stats506>
+
+## Problem 1
+
+### a.
+
+```{r}
+library(tidyverse)
+
+nzge <- readRDS("nzge.rds")
+head(nzge)
+```
+
+```{r}
+nzge |>
+  group_by(election_year, voting_type) |>
+  summarize(vote_count = sum(votes), .groups = "drop") |>
+  arrange(desc(vote_count))
+```
+
+### b.
+
+```{r}
+nzge |>
+  filter(election_year == 2014, voting_type == "Candidate") |>
+  group_by(party) |>
+  summarize(
+    vote_count = sum(votes) 
+  ) |>
+  mutate(vote_pct = 100 * vote_count / sum(vote_count)) |>
+  select(party, vote_pct) |>
+  arrange(desc(vote_pct))
+```
+
+### c.
+
+```{r}
+nzge |>
+  group_by(election_year, voting_type, party) |>
+  summarize(vote_count = sum(votes)) |>
+  group_by(election_year, voting_type) |>
+  filter(vote_count == max(vote_count)) |>
+  ungroup() |>
+  select(election_year, voting_type, party) |>
+  pivot_wider(
+    names_from = voting_type,
+    values_from = party
+  ) |>
+  arrange(election_year)
+```
+
+## Problem 2
+
+### a.
+
+```{r}
+atp2019 <- read_csv("atp_matches_2019.csv")
+head(atp2019)
+```
+
+```{r}
+atp2019 |>
+  group_by(tourney_id) |>
+  summarize(n_matches = n()) |>
+  summarize(n_tournaments = n())
+```
+
+According to the ATP Matches dataset, there were 128 tournaments in 2019.
+
+### b.
+
+```{r}
+tour_won <- atp2019 |>
+  filter(round == "F") |>
+  group_by(winner_name) |>
+  summarize(won_num = n()) |>
+  filter(won_num > 1) |>
+  arrange(desc(won_num))
+
+tour_won |> 
+  summarize(more_than_one = n())
+```
+
+```{r}
+tour_won |>
+  filter(won_num == max(won_num))
+```
+
+12 players won more than one tournament, and the most winning players won 5 tournaments.
+
+### c.
+
+```{r}
+atp2019 |>
+  filter(!is.na(w_ace), !is.na(l_ace)) |>
+  summarize(
+    mean_difference = mean(w_ace - l_ace),
+    proportion_more = mean(w_ace > l_ace),
+    proportion_equal = mean(w_ace == l_ace),
+    n_matches = n()
+  )
+```
+
+Among the 2,694 matches analyzed, winners recorded an average of 1.70 more aces than losers. Additionally, winners had more aces in approximately 57.28% of matches, while both players had the same number of aces in 8.35% of matches. These results provide descriptive evidence that winners tend to have more aces than losers.
+
+### d.
+
+```{r}
+atp2019 |>
+  select(player = winner_name) |>
+  mutate(win = 1) |>
+  bind_rows(
+    atp2019 |>
+      select(player = loser_name) |>
+      mutate(win = 0)
+  ) |>
+  group_by(player) |>
+  summarize(
+    total_matches = n(),
+    wins = sum(win),
+    win_rate = mean(win)
+  ) |>
+  filter(total_matches >= 5) |>
+  filter(win_rate == max(win_rate))
+```
+
+The player with the highest win-rate is Rafael Nadal.
+
+## Problem 3
+
+### a.
+
+```{r}
+library(ggplot2)
+
+covid <- read_csv("https://raw.githubusercontent.com/nytimes/covid-19-data/refs/heads/master/rolling-averages/us-states.csv")
+head(covid)
+```
+
+```{r}
+national <- covid |>
+  group_by(date) |>
+  summarize(
+    daily_cases = sum(cases_avg, na.rm = TRUE)
+  )
+
+ggplot(national, aes(x = date, y = daily_cases)) +
+  geom_line(color = "blue", linewidth = 0.5) +
+  labs(
+    title = "COVID-19 Waves in the United States",
+    subtitle = "Seven-day average of daily new cases",
+    x = "Date",
+    y = "Daily new cases (7-day average)",
+    caption = "Source: The New York Times"
+  )
+```
+
+Approximately four major and four minor COVID-19 spikes occurred between 2020 and early 2023. The largest spike occurred in January 2022, exceeding 800,000 daily cases. Overall, the waves varied considerably in magnitude.
+
+### b.
+
+```{r}
+state_rates <- covid |>
+  filter(state %in% state.name) |>
+  group_by(state) |>
+  summarize(
+    overall_rate = sum(cases_avg_per_100k, na.rm = TRUE)
+  ) |>
+  arrange(desc(overall_rate))
+
+highest <- state_rates |> 
+  filter(overall_rate == max(overall_rate))
+
+lowest <- state_rates |>
+  filter(overall_rate == min(overall_rate))
+
+selected_states <- c(highest$state, lowest$state)
+selected_states
+```
+
+```{r}
+covid |>
+  filter(state %in% selected_states) |>
+  ggplot(aes(x = date, y = cases_avg_per_100k,
+             color = state)) +
+  geom_line(linewidth = 0.8) +
+  labs(
+    title = "COVID-19 Case Rates: Highest vs. Lowest State",
+    subtitle = "Seven-day average of daily cases per 100,000 residents",
+    x = "Date",
+    y = "Daily cases per 100,000",
+    color = "State",
+    caption = "Source: The New York Times"
+  )
+```
+
+Rhode Island generally experienced higher COVID-19 case rates than Maine, particularly during major outbreaks. The largest difference occurred in early 2022, when Rhode Island exceeded 500 daily cases per 100,000 residents, compared with approximately 80 in Maine. However, their trajectories became more similar toward the end of the period.
+
+### c.
+
+```{r}
+first_five <- covid |>
+  filter(
+    state %in% state.name,
+    date < as.Date("2020-07-01"),
+    cases_avg_per_100k >= 5
+  ) |>
+  group_by(state) |>
+  summarize(first_date = min(date)) |>
+  arrange(first_date, state) |>
+  head(5)
+
+first_five
+```
+
+```{r}
+covid |>
+  filter(
+    state %in% first_five$state,
+    date <= as.Date("2020-06-30")
+  ) |>
+  ggplot(aes(x = date, y = cases_avg_per_100k)) +
+  geom_line(color = "blue", linewidth = 0.5) +
+  geom_hline(
+    yintercept = 5,
+    linetype = "dashed",
+    color = "red"
+  ) +
+  facet_wrap(~ state, ncol = 2) +
+  labs(
+    title = "Early COVID-19 Outbreaks Across Five States",
+    subtitle = "Dashed line indicates 5 daily cases per 100,000 residents",
+    x = "Date",
+    y = "Daily cases per 100,000 (7-day average)",
+    caption = "Source: The New York Times"
+  )
+```
+
+Using 5 daily cases per 100,000 residents as the threshold for a substantial outbreak, New York, New Jersey, Louisiana, Connecticut, and Massachusetts were the first five states to cross this threshold in March 2020. New York experienced the highest initial peak, while the other states showed varying outbreak intensities and durations.
