@@ -1,0 +1,695 @@
+---
+title: "PS5"
+author: "Zixun Zhang"
+format:
+  html:
+    embed-resources: true
+editor: visual
+---
+
+## Problem 1
+
+### a.
+
+#### 1.
+
+```{r}
+setClass(
+  "waldCI",
+  slots = c(
+    lb = "numeric",
+    ub = "numeric",
+    mean = "numeric",
+    sterr = "numeric",
+    level = "numeric"
+  ),
+  validity = function(object) {
+    
+    values <- c(
+      object@lb,
+      object@ub,
+      object@mean,
+      object@sterr,
+      object@level
+    )
+    
+    if (length(object@lb) != 1 ||
+        length(object@ub) != 1 ||
+        length(object@mean) != 1 ||
+        length(object@sterr) != 1 ||
+        length(object@level) != 1) {
+      return("All slots must contain exactly one value")
+    }
+    
+    if (any(!is.finite(values))) {
+      return("All values must be finite")
+    }
+    
+    if (object@level <= 0 || object@level >= 1) {
+      return("Confidence level must be between 0 and 1")
+    }
+    
+    if (object@sterr < 0) {
+      return("Standard error cannot be negative")
+    }
+    
+    if (object@lb > object@ub) {
+      return("Lower bound cannot exceed upper bound")
+    }
+    
+    z <- qnorm((1 + object@level) / 2)
+    
+    expected_lb <- object@mean - z * object@sterr
+    expected_ub <- object@mean + z * object@sterr
+    
+    if (!isTRUE(all.equal(object@lb, expected_lb)) ||
+        !isTRUE(all.equal(object@ub, expected_ub))) {
+      return("Bounds are inconsistent with mean and standard error")
+    }
+    
+    TRUE
+  }
+)
+```
+
+#### 2.
+
+```{r}
+createWaldCI <- function(level, mean = NULL, sterr = NULL,
+                         lb = NULL, ub = NULL) {
+  
+  if (!is.numeric(level) || length(level) != 1 ||
+      !is.finite(level) || level <= 0 || level >= 1) {
+    stop("level must be between 0 and 1")
+  }
+  
+  z <- qnorm((1 + level) / 2)
+  
+  if (!is.null(mean) && !is.null(sterr) &&
+      is.null(lb) && is.null(ub)) {
+    
+    lb <- mean - z * sterr
+    ub <- mean + z * sterr
+    
+  } else if (!is.null(lb) && !is.null(ub) &&
+             is.null(mean) && is.null(sterr)) {
+    
+    mean <- (lb + ub) / 2
+    sterr <- (ub - lb) / (2 * z)
+    
+  } else {
+    stop("Provide either mean and sterr, or lb and ub")
+  }
+  
+  obj <- new(
+    "waldCI",
+    lb = lb,
+    ub = ub,
+    mean = mean,
+    sterr = sterr,
+    level = level
+  )
+  
+  validObject(obj)
+  
+  obj
+}
+```
+
+#### 3.
+
+```{r}
+setMethod("show", "waldCI", function(object) {
+  
+  cat(
+    object@level * 100,
+    "% Wald Confidence Interval: [",
+    round(object@lb, 4),
+    ", ",
+    round(object@ub, 4),
+    "]\n",
+    sep = ""
+  )
+  
+})
+```
+
+#### 4.
+
+```{r}
+# Lower bound
+setGeneric("lb", function(object) standardGeneric("lb"))
+
+setMethod("lb", "waldCI", function(object) {
+  object@lb
+})
+
+
+# Upper bound
+setGeneric("ub", function(object) standardGeneric("ub"))
+
+setMethod("ub", "waldCI", function(object) {
+  object@ub
+})
+
+
+# Mean
+setMethod("mean", "waldCI", function(x, ...) {
+  x@mean
+})
+
+
+# Standard error
+setGeneric("sterr", function(object) standardGeneric("sterr"))
+
+setMethod("sterr", "waldCI", function(object) {
+  object@sterr
+})
+
+
+# Confidence level
+setGeneric("level", function(object) standardGeneric("level"))
+
+setMethod("level", "waldCI", function(object) {
+  object@level
+})
+```
+
+#### 5.
+
+```{r}
+setGeneric(
+  "lb<-",
+  function(object, value) standardGeneric("lb<-")
+)
+
+setReplaceMethod("lb", "waldCI", function(object, value) {
+  
+  object@lb <- value
+  
+  object@mean <- (object@lb + object@ub) / 2
+  
+  z <- qnorm((1 + object@level) / 2)
+  
+  object@sterr <- (object@ub - object@lb) / (2 * z)
+  
+  validObject(object)
+  
+  object
+})
+```
+
+```{r}
+setGeneric(
+  "ub<-",
+  function(object, value) standardGeneric("ub<-")
+)
+
+setReplaceMethod("ub", "waldCI", function(object, value) {
+  
+  object@ub <- value
+  
+  object@mean <- (object@lb + object@ub) / 2
+  
+  z <- qnorm((1 + object@level) / 2)
+  
+  object@sterr <- (object@ub - object@lb) / (2 * z)
+  
+  validObject(object)
+  
+  object
+})
+```
+
+```{r}
+setGeneric("mean<-", function(x, value) standardGeneric("mean<-"))
+
+setReplaceMethod("mean", "waldCI", function(x, value) {
+  
+  x@mean <- value
+  
+  z <- qnorm((1 + x@level) / 2)
+  
+  x@lb <- x@mean - z * x@sterr
+  x@ub <- x@mean + z * x@sterr
+  
+  validObject(x)
+  
+  x
+})
+```
+
+```{r}
+setGeneric(
+  "sterr<-",
+  function(object, value) standardGeneric("sterr<-")
+)
+
+setReplaceMethod("sterr", "waldCI", function(object, value) {
+  
+  object@sterr <- value
+  
+  z <- qnorm((1 + object@level) / 2)
+  
+  object@lb <- object@mean - z * object@sterr
+  object@ub <- object@mean + z * object@sterr
+  
+  validObject(object)
+  
+  object
+})
+```
+
+```{r}
+setGeneric(
+  "level<-",
+  function(object, value) standardGeneric("level<-")
+)
+
+setReplaceMethod("level", "waldCI", function(object, value) {
+  
+  if (!is.numeric(value) || length(value) != 1 ||
+      !is.finite(value) || value <= 0 || value >= 1) {
+    stop("Confidence level must be between 0 and 1")
+  }
+  
+  object@level <- value
+  
+  z <- qnorm((1 + object@level) / 2)
+  
+  object@lb <- object@mean - z * object@sterr
+  object@ub <- object@mean + z * object@sterr
+  
+  validObject(object)
+  
+  object
+})
+```
+
+#### 6.
+
+```{r}
+setGeneric(
+  "contains",
+  function(object, value) standardGeneric("contains")
+)
+
+setMethod("contains", "waldCI", function(object, value) {
+  
+  value >= object@lb & value <= object@ub
+  
+})
+```
+
+#### 7.
+
+```{r}
+setGeneric(
+  "overlap",
+  function(x, y) standardGeneric("overlap")
+)
+
+setMethod(
+  "overlap",
+  signature(x = "waldCI", y = "waldCI"),
+  function(x, y) {
+    
+    x@lb <= y@ub && y@lb <= x@ub
+    
+  }
+)
+```
+
+#### 8.
+
+```{r}
+setMethod("as.numeric", "waldCI", function(x, ...) {
+  
+  c(x@lb, x@ub)
+  
+})
+```
+
+#### 9.
+
+```{r}
+setGeneric(
+  "transformCI",
+  function(object, fun) standardGeneric("transformCI")
+)
+
+setMethod("transformCI", "waldCI", function(object, fun) {
+  
+  warning("Only monotonic functions make sense for CI transformations.")
+  
+  new_bounds <- fun(c(object@lb, object@ub))
+  
+  if (!is.numeric(new_bounds) ||
+      length(new_bounds) != 2 ||
+      any(!is.finite(new_bounds))) {
+    stop("Transformation must return two finite numeric values")
+  }
+  
+  createWaldCI(
+    level = object@level,
+    lb = min(new_bounds),
+    ub = max(new_bounds)
+  )
+  
+})
+```
+
+### b.
+
+```{r}
+ci1 <- createWaldCI(level = 0.95, lb = 17.2, ub = 24.7)
+
+ci2 <- createWaldCI(level = 0.99, mean = 13, sterr = 2.5)
+
+ci3 <- createWaldCI(level = 0.75, lb = 27.43, ub = 39.22)
+```
+
+```{r}
+ci1
+ci2
+ci3
+
+as.numeric(ci1)
+as.numeric(ci2)
+as.numeric(ci3)
+
+lb(ci2)
+ub(ci2)
+mean(ci1)
+sterr(ci3)
+level(ci2)
+
+lb(ci2) <- 10.5
+mean(ci3) <- 34
+level(ci3) <- 0.8
+
+contains(ci1, 17)
+contains(ci3, 44)
+
+overlap(ci1, ci2)
+
+eci1 <- transformCI(ci1, sqrt)
+eci1
+
+mean(transformCI(ci2, log))
+```
+
+### c.
+
+```{r}
+try(createWaldCI(level = 0.95, mean = 10, sterr = -2))
+
+try(createWaldCI(level = 0.95, lb = 20, ub = 10))
+
+try(createWaldCI(level = 0.95, lb = -Inf, ub = 20))
+
+ci_test <- createWaldCI(level = 0.95, mean = 10, sterr = 2)
+
+try(sterr(ci_test) <- -3)
+try(lb(ci_test) <- 100)
+try(level(ci_test) <- 1.5)
+try(ub(ci_test) <- Inf)
+
+validObject(ci_test)
+```
+
+The validator successfully rejects confidence intervals with negative standard errors, lower bounds greater than upper bounds, and infinite bounds. The setter methods also enforce these constraints by calling `validObject()` after modifications. Invalid operations produce errors, while the original confidence interval remains valid.
+
+## Problem 2
+
+```{r}
+library(data.table)
+
+atp2019 <- fread("atp_matches_2019.csv")
+```
+
+### a.
+
+```{r}
+atp2019[, .(n_tournaments = uniqueN(tourney_id))]
+```
+
+128 tournaments took place in 2019.
+
+### b.
+
+```{r}
+champions <- atp2019[
+  round == "F",
+  .(tourney_id, winner_id, winner_name)
+]
+
+titles <- champions[
+  , .(n_titles = uniqueN(tourney_id)),
+  by = .(winner_id, winner_name)
+]
+
+titles[n_titles > 1, .N]
+
+titles[, max(n_titles)]
+
+titles[n_titles == max(n_titles)]
+```
+
+12 players won more than one tournament, and the most winning players won 5 tournaments.
+
+### c.
+
+```{r}
+atp2019[
+  !is.na(w_ace) & !is.na(l_ace),
+  .(
+    mean_difference = mean(w_ace - l_ace),
+    proportion_more = mean(w_ace > l_ace),
+    proportion_equal = mean(w_ace == l_ace),
+    n_matches = .N
+  )
+]
+```
+
+Among the 2,694 matches analyzed, winners recorded an average of 1.70 more aces than losers. Additionally, winners had more aces in approximately 57.28% of matches, while both players had the same number of aces in 8.35% of matches. These results provide descriptive evidence that winners tend to have more aces than losers.
+
+### d.
+
+```{r}
+wins <- atp2019[
+  , .(player_id = winner_id,
+      player = winner_name,
+      win = 1L)
+]
+
+losses <- atp2019[
+  , .(player_id = loser_id,
+      player = loser_name,
+      win = 0L)
+]
+
+matches <- rbindlist(list(wins, losses))
+
+win_rates <- matches[
+  , .(
+    n_matches = .N,
+    n_wins = sum(win),
+    win_rate = mean(win)
+  ),
+  by = .(player_id, player)
+][
+  n_matches >= 5
+][
+  order(-win_rate)
+]
+
+win_rates[win_rate == max(win_rate)]
+```
+
+The player with the highest win-rate is Rafael Nadal.
+
+## Problem 3
+
+```{r}
+library(tidyverse)
+library(plotly)
+
+covid <- read_csv("https://raw.githubusercontent.com/nytimes/covid-19-data/refs/heads/master/rolling-averages/us-states.csv")
+```
+
+### a.
+
+```{r}
+us_cases <- covid |>
+  group_by(date) |>
+  summarize(
+    daily_cases = sum(cases_avg, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+plot_ly(
+  data = us_cases,
+  x = ~date,
+  y = ~daily_cases,
+  type = "scatter",
+  mode = "lines",
+  hovertemplate = paste(
+    "Date: %{x}",
+    "Daily cases: %{y:,.0f}",
+    "<extra></extra>",
+    sep = "<br>"
+  )
+) |>
+  layout(
+    title = list(
+      text = paste0(
+        "COVID-19 Waves in the United States",
+        "<br><sup>Seven-day average of daily new cases</sup>"
+      )
+    ),
+    xaxis = list(title = "Date"),
+    yaxis = list(
+      title = "Daily new cases (7-day average)",
+      tickformat = ","
+    ),
+    template = "plotly_white",
+    annotations = list(
+      list(
+        text = "Source: The New York Times",
+        x = 1, y = -0.2,
+        xref = "paper", yref = "paper",
+        showarrow = FALSE
+      )
+    )
+  )
+```
+
+Approximately four major and four minor COVID-19 spikes occurred between 2020 and early 2023. The largest spike occurred in January 2022, exceeding 800,000 daily cases. Overall, the waves varied considerably in magnitude.
+
+### b.
+
+```{r}
+state_cases <- covid |>
+  filter(state %in% c("Rhode Island", "Maine"))
+
+plot_ly(
+  data = state_cases,
+  x = ~date,
+  y = ~cases_avg_per_100k,
+  color = ~state,
+  type = "scatter",
+  mode = "lines",
+  hovertemplate = paste(
+    "Date: %{x}",
+    "Cases per 100k: %{y:.1f}",
+    "<extra>%{fullData.name}</extra>",
+    sep = "<br>"
+  )
+) |>
+  layout(
+    title = list(
+      text = paste0(
+        "COVID-19 Case Rates: Highest vs. Lowest State",
+        "<br><sup>Seven-day average of daily cases per 100,000 residents</sup>"
+      )
+    ),
+    xaxis = list(title = "Date"),
+    yaxis = list(title = "Daily cases per 100,000"),
+    legend = list(title = list(text = "State")),
+    template = "plotly_white",
+    annotations = list(
+      list(
+        text = "Source: The New York Times",
+        x = 1, y = -0.2,
+        xref = "paper", yref = "paper",
+        showarrow = FALSE
+      )
+    )
+  )
+```
+
+Rhode Island generally experienced higher COVID-19 case rates than Maine, particularly during major outbreaks. The largest difference occurred in early 2022, when Rhode Island exceeded 500 daily cases per 100,000 residents, compared with approximately 80 in Maine. However, their trajectories became more similar toward the end of the period.
+
+### c.
+
+```{r}
+early_states <- c(
+  "New York",
+  "New Jersey",
+  "Louisiana",
+  "Connecticut",
+  "Massachusetts"
+)
+
+early_covid <- covid |>
+  filter(
+    state %in% early_states,
+    date >= as.Date("2020-02-01"),
+    date <= as.Date("2020-06-30")
+  )
+
+plots <- lapply(early_states, function(s) {
+  
+  state_data <- early_covid |>
+    filter(state == s)
+  
+  plot_ly(
+    data = state_data,
+    x = ~date,
+    y = ~cases_avg_per_100k,
+    type = "scatter",
+    mode = "lines",
+    line = list(color = "blue", width = 2),
+    showlegend = FALSE,
+    hovertemplate = paste(
+      "Date: %{x}",
+      "Cases per 100k: %{y:.1f}",
+      "<extra></extra>",
+      sep = "<br>"
+    )
+  ) |>
+    layout(
+      title = list(text = s, font = list(size = 13)),
+      shapes = list(
+        list(
+          type = "line",
+          x0 = as.Date("2020-02-01"),
+          x1 = as.Date("2020-06-30"),
+          y0 = 5,
+          y1 = 5,
+          line = list(color = "red", dash = "dash")
+        )
+      )
+    )
+})
+
+subplot(
+  plots,
+  nrows = 3,
+  shareX = TRUE,
+  shareY = TRUE,
+  margin = 0.07
+) |>
+  layout(
+    title = list(
+      text = paste0(
+        "Early COVID-19 Outbreaks Across Five States",
+        "<br><sup>Dashed line: 5 daily cases per 100,000 residents</sup>"
+      )
+    ),
+    xaxis = list(title = "Date"),
+    yaxis = list(title = "Daily cases per 100,000"),
+    template = "plotly_white",
+    annotations = list(
+      list(
+        text = "Source: The New York Times",
+        x = 1, y = -0.12,
+        xref = "paper", yref = "paper",
+        showarrow = FALSE
+      )
+    )
+  )
+```
+
+Using 5 daily cases per 100,000 residents as the threshold for a substantial outbreak, New York, New Jersey, Louisiana, Connecticut, and Massachusetts were the first five states to cross this threshold in March 2020. New York experienced the highest initial peak, while the other states showed varying outbreak intensities and durations.
