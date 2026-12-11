@@ -1,0 +1,596 @@
+---
+title: "PS6"
+author: "Zixun Zhang"
+format: typst
+editor: visual
+---
+
+**Github repository link:** <https://github.com/zixunzhang99/stats506>
+
+## Problem 1
+
+```{r}
+library(Rcpp)
+library(microbenchmark)
+```
+
+### a.
+
+```{r}
+cppFunction("
+double C_skewness(NumericVector x) {
+  int n = x.length();
+  double sum = 0;
+
+  // Calculate sample mean
+  for (int i = 0; i < n; ++i) {
+    sum += x[i];
+  }
+
+  double xbar = sum / n;
+
+  // Calculate central moments
+  double m2 = 0;
+  double m3 = 0;
+
+  for (int i = 0; i < n; ++i) {
+    double d = x[i] - xbar;
+    m2 += d * d;
+    m3 += d * d * d;
+  }
+
+  m2 = m2 / n;
+  m3 = m3 / n;
+
+  // Calculate sample skewness
+  return m3 / pow(m2, 1.5);
+}
+")
+```
+
+### b.
+
+```{r}
+R_skewness <- function(x) {
+  xbar <- mean(x)
+  
+  m2 <- mean((x - xbar)^2)
+  m3 <- mean((x - xbar)^3)
+  
+  return(m3 / m2^(3/2))
+}
+```
+
+### c.
+
+```{r}
+set.seed(506)
+
+x <- rnorm(1000)
+
+C_skewness(x)
+R_skewness(x)
+
+all.equal(C_skewness(x), R_skewness(x))
+```
+
+The `all.equal()` function returns `TRUE`, indicating that the C++ and R implementations produce numerically equivalent results.
+
+### d.
+
+```{r}
+set.seed(506)
+
+x1 <- rnorm(10^3)
+x2 <- rnorm(10^5)
+x3 <- rnorm(10^6)
+
+bench1 <- microbenchmark(
+  Cpp = C_skewness(x1),
+  R = R_skewness(x1),
+  times = 100
+)
+
+bench2 <- microbenchmark(
+  Cpp = C_skewness(x2),
+  R = R_skewness(x2),
+  times = 100
+)
+
+bench3 <- microbenchmark(
+  Cpp = C_skewness(x3),
+  R = R_skewness(x3),
+  times = 100
+)
+```
+
+```{r}
+results <- data.frame(
+  n = c(10^3, 10^5, 10^6),
+  
+  Cpp_ms = c(
+    median(bench1$time[bench1$expr == "Cpp"]),
+    median(bench2$time[bench2$expr == "Cpp"]),
+    median(bench3$time[bench3$expr == "Cpp"])
+  ) / 10^6,
+  
+  R_ms = c(
+    median(bench1$time[bench1$expr == "R"]),
+    median(bench2$time[bench2$expr == "R"]),
+    median(bench3$time[bench3$expr == "R"])
+  ) / 10^6
+)
+
+results$speedup <- results$R_ms / results$Cpp_ms
+
+knitr::kable(
+  results,
+  digits = 4,
+  col.names = c(
+    "Vector Length",
+    "C++ (ms)",
+    "R (ms)",
+    "Speedup"
+  ),
+  caption = "Median execution time of C++ and R implementations"
+)
+```
+
+### e.
+
+The Rcpp implementation improves computational performance, particularly for larger vectors. Although the base R implementation uses vectorized operations, it creates intermediate vectors when calculating the central moments. In contrast, the C++ implementation calculates both central moments within a single compiled loop, reducing memory allocation and computational overhead. The increasing speedup with vector length suggests that Rcpp is particularly beneficial for large-scale computations.
+
+## Problem 2
+
+### a.
+
+```{r}
+source("waldCI.R")
+library(parallel)
+```
+
+```{r}
+setClass(
+  "bootstrapWaldCI",
+  contains = "waldCI",
+  slots = c(
+    data = "data.frame",
+    statistic = "function",
+    reps = "numeric",
+    compute = "character"
+  )
+)
+```
+
+```{r}
+setValidity("bootstrapWaldCI", function(object) {
+  
+  if (nrow(object@data) < 2) {
+    return("Data must contain at least two observations.")
+  }
+  
+  if (length(object@reps) != 1 ||
+      !is.finite(object@reps) ||
+      object@reps < 2 ||
+      object@reps != floor(object@reps)) {
+    return("reps must be an integer of at least 2.")
+  }
+  
+  if (length(object@compute) != 1 ||
+      !object@compute %in% c("serial", "parallel")) {
+    return("compute must be either serial or parallel.")
+  }
+  
+  TRUE
+})
+```
+
+```{r}
+bootstrapSE <- function(statistic, data, reps, compute) {
+  
+  n <- nrow(data)
+  
+  boot_once <- function(i) {
+    
+    index <- sample.int(n, size = n, replace = TRUE)
+    
+    boot_data <- data[index, , drop = FALSE]
+    
+    statistic(boot_data)
+  }
+  
+  if (compute == "serial") {
+    
+    boot_estimates <- lapply(seq_len(reps), boot_once)
+    
+  } else {
+    
+    boot_estimates <- mclapply(
+      seq_len(reps),
+      boot_once,
+      mc.cores = 2
+    )
+  }
+  
+  boot_estimates <- vapply(boot_estimates, function(x) {
+    if (!is.numeric(x) || length(x) != 1 || !is.finite(x)) {
+      stop("The statistic must return a finite numeric scalar.")
+    }
+    x
+  }, numeric(1))
+  
+  sd(boot_estimates)
+}
+```
+
+```{r}
+makeBootstrapCI <- function(statistic, data, reps = 100,
+                            level = 0.95,
+                            compute = "serial") {
+  
+  compute <- match.arg(compute, c("serial", "parallel"))
+  
+  if (!is.function(statistic)) {
+    stop("statistic must be a function.")
+  }
+  
+  if (!is.data.frame(data) || nrow(data) < 2) {
+    stop("data must be a data frame with at least two rows.")
+  }
+  
+  if (length(reps) != 1 || !is.finite(reps) ||
+      reps < 2 || reps != floor(reps)) {
+    stop("reps must be an integer of at least 2.")
+  }
+  
+  if (length(level) != 1 || !is.finite(level) ||
+      level <= 0 || level >= 1) {
+    stop("level must be between 0 and 1.")
+  }
+  
+  # Calculate the original point estimate
+  estimate <- statistic(data)
+  
+  if (!is.numeric(estimate) || length(estimate) != 1 ||
+      !is.finite(estimate)) {
+    stop("The statistic must return a finite numeric scalar.")
+  }
+  
+  # Estimate standard error using bootstrap
+  se <- bootstrapSE(statistic, data, reps, compute)
+  
+  # Calculate confidence interval bounds
+  z <- qnorm((1 + level) / 2)
+  
+  lower <- estimate - z * se
+  upper <- estimate + z * se
+  
+  # Create the S4 object
+  new(
+    "bootstrapWaldCI",
+    lb = lower,
+    ub = upper,
+    mean = estimate,
+    sterr = se,
+    level = level,
+    data = data,
+    statistic = statistic,
+    reps = reps,
+    compute = compute
+  )
+}
+```
+
+```{r}
+setGeneric(
+  "rebootstrap",
+  function(x) standardGeneric("rebootstrap")
+)
+
+setMethod(
+  "rebootstrap",
+  "bootstrapWaldCI",
+  function(x) {
+    
+    makeBootstrapCI(
+      statistic = x@statistic,
+      data = x@data,
+      reps = x@reps,
+      level = x@level,
+      compute = x@compute
+    )
+  }
+)
+```
+
+### b.
+
+```{r}
+set.seed(506)
+
+ci1 <- makeBootstrapCI(
+  function(x) mean(x$y),
+  ggplot2::diamonds,
+  reps = 1000
+)
+
+ci1
+rebootstrap(ci1)
+```
+
+```{r}
+ci1_parallel <- makeBootstrapCI(
+  function(x) mean(x$y),
+  ggplot2::diamonds,
+  reps = 1000,
+  compute = "parallel"
+)
+
+ci1_parallel
+rebootstrap(ci1_parallel)
+```
+
+```{r}
+bench_b <- microbenchmark(
+  serial = makeBootstrapCI(
+    function(x) mean(x$y),
+    ggplot2::diamonds,
+    reps = 1000,
+    compute = "serial"
+  ),
+  parallel = makeBootstrapCI(
+    function(x) mean(x$y),
+    ggplot2::diamonds,
+    reps = 1000,
+    compute = "parallel"
+  ),
+  times = 10,
+  unit = "s"
+)
+
+bench_b
+```
+
+```{r}
+knitr::kable(
+  summary(bench_b),
+  digits = 4,
+  caption = "Serial vs. parallel computation for diamonds (seconds)"
+)
+```
+
+Parallel computation outperforms serial computation, reducing the median execution time from 1.731 to 0.954 seconds, a reduction of approximately 45%. This suggests that parallel processing is beneficial when performing repeated bootstrap resampling on a large dataset.
+
+### c.
+
+```{r}
+dispCoef <- function(data) {
+  model <- lm(mpg ~ cyl + disp + wt, data = data)
+  
+  coef(model)[["disp"]]
+}
+```
+
+```{r}
+set.seed(506)
+
+ci2 <- makeBootstrapCI(
+  dispCoef,
+  mtcars,
+  reps = 1000
+)
+
+ci2
+rebootstrap(ci2)
+```
+
+```{r}
+ci2_parallel <- makeBootstrapCI(
+  dispCoef,
+  mtcars,
+  reps = 1000,
+  compute = "parallel"
+)
+
+ci2_parallel
+rebootstrap(ci2_parallel)
+```
+
+```{r}
+bench_c <- microbenchmark(
+  serial = makeBootstrapCI(
+    dispCoef,
+    mtcars,
+    reps = 1000,
+    compute = "serial"
+  ),
+  parallel = makeBootstrapCI(
+    dispCoef,
+    mtcars,
+    reps = 1000,
+    compute = "parallel"
+  ),
+  times = 10,
+  unit = "s"
+)
+
+bench_c
+```
+
+```{r}
+knitr::kable(
+  summary(bench_c),
+  digits = 4,
+  caption = "Serial vs. parallel computation for regression (seconds)"
+)
+```
+
+Parallel computation is slightly faster than serial computation, reducing the median execution time from 0.232 to 0.206 seconds, a reduction of approximately 11%. The improvement is less substantial than in part b, likely because the smaller dataset reduces the computational workload, making the overhead of parallel processing relatively more significant.
+
+## Problem 3
+
+```{r}
+library(lme4)
+library(dplyr)
+library(ggplot2)
+library(parallel)
+
+source("ps06q3.R")
+```
+
+### a.
+
+```{r}
+model_data <- df %>%
+  select(country, device_type, completed_course,
+         prior_gpa, forum_posts, quiz_attempts) %>%
+  group_by(country) %>%
+  mutate(
+    across(
+      c(prior_gpa, forum_posts, quiz_attempts),
+      ~ as.numeric(scale(.x))
+    )
+  ) %>%
+  ungroup()
+```
+
+```{r}
+country_data <- split(model_data, model_data$country)
+
+sapply(country_data, nrow)
+```
+
+```{r}
+fit_model <- function(data) {
+  glmer(
+    completed_course ~ prior_gpa + forum_posts +
+      quiz_attempts + (1 | device_type),
+    data = data,
+    family = binomial(link = "logit")
+  )
+}
+```
+
+```{r}
+fit_timed <- function(data) {
+  
+  elapsed_time <- system.time({
+    model <- fit_model(data)
+    coefficients <- fixef(model)
+  })
+  
+  list(
+    coefficients = coefficients,
+    time = unname(elapsed_time["elapsed"])
+  )
+}
+```
+
+```{r}
+serial_time <- system.time({
+  serial_results <- lapply(country_data, fit_timed)
+})
+```
+
+```{r}
+timing_table <- data.frame(
+  country = names(serial_results),
+  elapsed_seconds = sapply(
+    serial_results, function(x) x$time
+  )
+)
+
+knitr::kable(
+  timing_table,
+  digits = 3,
+  caption = "Execution time by country (seconds)"
+)
+```
+
+```{r}
+coef_table <- data.frame(
+  country = names(serial_results),
+  estimate = sapply(
+    serial_results,
+    function(x) unname(x$coefficients["forum_posts"])
+  )
+)
+
+knitr::kable(coef_table, digits = 4)
+```
+
+```{r}
+ggplot(
+  coef_table,
+  aes(x = reorder(country, estimate), y = estimate)
+) +
+  geom_col(fill = "steelblue", width = 0.6) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "red"
+  ) +
+  coord_flip() +
+  labs(
+    title = "Association Between Forum Posts and Course Completion",
+    subtitle = "Estimated standardized coefficients by country",
+    x = "Country",
+    y = "Estimated log-odds coefficient"
+  ) +
+  theme_minimal()
+```
+
+The estimated coefficients for forum posts are positive and relatively consistent across all six country groups, ranging from 0.1747 to 0.1916. Nigeria has the highest estimated coefficient, while Lithuania has the lowest. Holding prior GPA, quiz attempts, and device-specific random effects constant, a one-standard-deviation increase in forum posts is associated with approximately 19–21% higher odds of course completion. However, without confidence intervals, we cannot determine whether the differences across countries are statistically significant.
+
+Execution times vary substantially across countries, ranging from 0.724 seconds for Lithuania to 64.575 seconds for the Other group. This is likely due to differences in sample sizes.
+
+### b.
+
+```{r}
+detectCores()
+```
+
+```{r}
+parallel_time <- system.time({
+  parallel_results <- mclapply(
+    country_data,
+    fit_timed,
+    mc.cores = 3,
+    mc.preschedule = FALSE
+  )
+})
+```
+
+```{r}
+performance_table <- data.frame(
+  method = c("Serial", "Parallel"),
+  elapsed_seconds = c(
+    unname(serial_time["elapsed"]),
+    unname(parallel_time["elapsed"])
+  )
+)
+
+knitr::kable(
+  performance_table,
+  digits = 3,
+  caption = "Serial vs. parallel model fitting"
+)
+```
+
+```{r}
+serial_coef <- lapply(
+  serial_results,
+  function(x) x$coefficients
+)
+
+parallel_coef <- lapply(
+  parallel_results,
+  function(x) x$coefficients
+)
+```
+
+```{r}
+all.equal(serial_coef, parallel_coef)
+```
+
+Parallel computation reduced the total execution time from 153.618 seconds to 73.865 seconds, representing a reduction of approximately 51.9% and a speedup of 2.08 times. Since the six country-specific models are independent, fitting them simultaneously improves computational efficiency. Additionally, `all.equal()` returns `TRUE`, confirming that both approaches produce equivalent fixed-effect coefficient estimates within numerical tolerance.
