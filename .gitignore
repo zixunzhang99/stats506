@@ -47,3 +47,10 @@ po/*~
 
 # RStudio Connect folder
 rsconnect/
+
+# Generated final project files
+Final_Project/database/*.sqlite
+Final_Project/models/*.rds
+
+# macOS system files
+.DS_Store
